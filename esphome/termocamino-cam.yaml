@@ -1,0 +1,78 @@
+# ESPHome – Freenove ESP32-WROVER CAM puntata sul display del termocamino.
+# Pinout = "CAMERA_MODEL_WROVER_KIT" (quello usato negli sketch Freenove).
+
+esphome:
+  name: termocamino-cam
+  friendly_name: Termocamino Cam
+
+esp32:
+  board: esp-wrover-kit
+  framework:
+    type: esp-idf
+
+psram:
+
+logger:
+
+api:
+  encryption:
+    key: !secret termocamino_api_key
+
+ota:
+  - platform: esphome
+    password: !secret termocamino_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Termocamino-Cam Fallback"
+
+captive_portal:
+
+esp32_camera:
+  name: Display
+  external_clock:
+    pin: GPIO21
+    frequency: 20MHz
+  i2c_pins:
+    sda: GPIO26
+    scl: GPIO27
+  data_pins: [GPIO4, GPIO5, GPIO18, GPIO19, GPIO36, GPIO39, GPIO34, GPIO35]
+  vsync_pin: GPIO25
+  href_pin: GPIO23
+  pixel_clock_pin: GPIO22
+
+  resolution: 800x600
+  jpeg_quality: 10
+  max_framerate: 2 fps
+  idle_framerate: 0.1 fps
+
+  # I LED sono molto luminosi in una stanza buia: esposizione manuale e bassa,
+  # così i segmenti accesi non "sbavano" su quelli spenti.
+  # Se l'immagine è troppo scura alza aec_value (range 0-1200).
+  aec_mode: manual
+  aec_value: 150
+  agc_mode: manual
+  agc_value: 0
+  wb_mode: auto
+
+  # Se l'immagine esce capovolta/specchiata:
+  # vertical_flip: false
+  # horizontal_mirror: false
+
+# Snapshot JPEG su http://<ip>:8080/ : lo usa l'add-on di lettura.
+esp32_camera_web_server:
+  - port: 8080
+    mode: snapshot
+
+sensor:
+  - platform: wifi_signal
+    name: Segnale WiFi
+    update_interval: 120s
+  - platform: uptime
+    name: Uptime
+
+button:
+  - platform: restart
+    name: Riavvia

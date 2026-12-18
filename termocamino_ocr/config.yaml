@@ -1,0 +1,50 @@
+name: Termocamino OCR
+version: "1.1.0"
+slug: termocamino_ocr
+url: https://github.com/LPirro/ha-termocamino-ocr
+description: Legge il display a 7 segmenti del termocamino dalla telecamera ESP32 e lo pubblica come sensore via MQTT
+arch:
+  - amd64
+  - aarch64
+  - armv7
+init: false
+startup: application
+boot: auto
+services:
+  - mqtt:need
+map:
+  - type: homeassistant_config
+    read_only: false
+options:
+  snapshot_url: "http://192.168.1.50:8080/"
+  interval: 30
+  samples: 3
+  digits:
+    - "467,1026;531,1026;517,1140;454,1140"
+    - "562,1026;626,1026;612,1140;549,1140"
+  anchor: "425,972,595,1022"
+  anchor_search: 16
+  anchor_min_score: 0.6
+  channel: green
+  threshold: 0
+  min_value: 0
+  max_value: 99
+  max_jump: 10
+  stale_after: 300
+  debug_image: true
+schema:
+  snapshot_url: url
+  interval: int(5,3600)
+  samples: int(1,9)
+  digits:
+    - str
+  anchor: str?
+  anchor_search: int(2,64)
+  anchor_min_score: float(0,1)
+  channel: list(green|red|blue|gray)
+  threshold: int(0,255)
+  min_value: int
+  max_value: int
+  max_jump: int(1,100)
+  stale_after: int(30,86400)
+  debug_image: bool

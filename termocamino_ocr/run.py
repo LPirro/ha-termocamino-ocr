@@ -1,0 +1,247 @@
+"""Add-on: legge il display del termocamino dalla telecamera e pubblica
+la temperatura su Home Assistant via MQTT discovery."""
+from __future__ import annotations
+
+import io
+import json
+import logging
+import os
+import sys
+import time
+import urllib.request
+from collections import Counter
+
+import paho.mqtt.client as mqtt
+from PIL import Image
+
+import numpy as np
+
+from sevenseg import anchor_patch, draw_debug, find_shift, read_display, shift_quads
+
+OPTIONS_FILE = "/data/options.json"
+DEBUG_DIR = "/homeassistant/www/termocamino"
+BASE = "termocamino_ocr"
+AVAIL_TOPIC = f"{BASE}/availability"
+STATE_TOPIC = f"{BASE}/state"
+ANCHOR_REF = "/data/anchor_ref.npy"
+ANCHOR_KEY = "/data/anchor_key.json"
+
+log = logging.getLogger("termocamino")
+
+
+def parse_quad(s: str):
+    pts = [tuple(float(v) for v in p.split(",")) for p in s.replace(" ", "").split(";")]
+    if len(pts) != 4 or any(len(p) != 2 for p in pts):
+        raise ValueError(f"cifra non valida: {s!r} (servono 4 punti x,y separati da ;)")
+    return pts
+
+
+def parse_box(s: str):
+    v = [float(x) for x in s.replace(" ", "").split(",")]
+    if len(v) != 4 or v[2] <= v[0] or v[3] <= v[1]:
+        raise ValueError(f"anchor non valido: {s!r} (serve x0,y0,x1,y1 con x1>x0, y1>y0)")
+    return tuple(v)
+
+
+class Aligner:
+    """Compensa piccoli spostamenti della telecamera cercando un riferimento fisso.
+
+    Il riferimento viene ritagliato dalla prima immagine dopo ogni cambio di
+    configurazione (anchor o digits), cioè nella posizione in cui sono state
+    calibrate le cifre, e salvato in /data per sopravvivere ai riavvii.
+    """
+
+    def __init__(self, box, digits, search: int, min_score: float):
+        self.box, self.search, self.min_score = box, search, min_score
+        self.key = json.dumps({"anchor": box, "digits": digits})
+        self.ref = None
+        self.last = (0, 0)
+        try:
+            with open(ANCHOR_KEY) as f:
+                if f.read() == self.key:
+                    self.ref = np.load(ANCHOR_REF)
+                    log.info("riferimento anchor caricato")
+        except FileNotFoundError:
+            pass
+
+    def shift(self, img) -> tuple[int, int, float]:
+        if self.ref is None:
+            self.ref = anchor_patch(img, self.box)
+            np.save(ANCHOR_REF, self.ref)
+            with open(ANCHOR_KEY, "w") as f:
+                f.write(self.key)
+            log.info("riferimento anchor acquisito dall'immagine attuale")
+            return 0, 0, 1.0
+        dx, dy, score = find_shift(img, self.ref, self.box, self.search)
+        if score >= self.min_score:
+            if (dx, dy) != self.last:
+                log.info("telecamera spostata: dx=%d dy=%d (score %.2f)", dx, dy, score)
+            self.last = (dx, dy)
+            return dx, dy, score
+        log.warning("anchor non trovato (score %.2f): uso l'ultimo spostamento %s", score, self.last)
+        return self.last[0], self.last[1], score
+
+
+def supervisor_mqtt() -> dict:
+    token = os.environ.get("SUPERVISOR_TOKEN")
+    req = urllib.request.Request(
+        "http://supervisor/services/mqtt", headers={"Authorization": f"Bearer {token}"}
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)["data"]
+
+
+def fetch(url: str) -> Image.Image:
+    with urllib.request.urlopen(url, timeout=15) as r:
+        img = Image.open(io.BytesIO(r.read()))
+        img.load()
+        return img
+
+
+def make_client(cfg: dict) -> mqtt.Client:
+    try:
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=BASE)
+    except AttributeError:  # paho-mqtt 1.x
+        client = mqtt.Client(client_id=BASE)
+    if cfg.get("username"):
+        client.username_pw_set(cfg["username"], cfg.get("password"))
+    client.will_set(AVAIL_TOPIC, "offline", retain=True)
+    client.connect(cfg["host"], int(cfg.get("port", 1883)), keepalive=60)
+    client.loop_start()
+    return client
+
+
+def publish_discovery(client: mqtt.Client):
+    device = {
+        "identifiers": [BASE],
+        "name": "Termocamino",
+        "manufacturer": "Vulcano",
+        "model": "Serie 3 (lettura ottica)",
+    }
+    avail = [{"topic": AVAIL_TOPIC}]
+    sensors = {
+        "temperatura": {
+            "name": "Temperatura",
+            "device_class": "temperature",
+            "state_class": "measurement",
+            "unit_of_measurement": "°C",
+            "value_template": "{{ value_json.temperatura }}",
+            "icon": "mdi:fireplace",
+        },
+        "lettura_grezza": {
+            "name": "Lettura grezza",
+            "entity_category": "diagnostic",
+            "value_template": "{{ value_json.grezza }}",
+            "icon": "mdi:eye",
+        },
+    }
+    for key, extra in sensors.items():
+        payload = {
+            "unique_id": f"{BASE}_{key}",
+            "default_entity_id": f"sensor.termocamino_{key}",
+            "state_topic": STATE_TOPIC,
+            "availability": avail,
+            "device": device,
+            **extra,
+        }
+        client.publish(f"homeassistant/sensor/{BASE}/{key}/config", json.dumps(payload), retain=True)
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
+                        stream=sys.stdout)
+    with open(OPTIONS_FILE) as f:
+        opt = json.load(f)
+
+    digits = [parse_quad(s) for s in opt["digits"]]
+    threshold = opt.get("threshold") or None
+    channel = opt.get("channel", "green")
+    interval = int(opt.get("interval", 30))
+    samples = max(1, int(opt.get("samples", 3)))
+    vmin, vmax = int(opt.get("min_value", 0)), int(opt.get("max_value", 99))
+    max_jump = int(opt.get("max_jump", 10))
+    stale_after = int(opt.get("stale_after", 300))
+    debug = bool(opt.get("debug_image", True))
+    aligner = None
+    if (opt.get("anchor") or "").strip():
+        aligner = Aligner(parse_box(opt["anchor"]), digits,
+                          int(opt.get("anchor_search", 16)),
+                          float(opt.get("anchor_min_score", 0.6)))
+
+    if debug:
+        os.makedirs(DEBUG_DIR, exist_ok=True)
+
+    client = make_client(supervisor_mqtt())
+    publish_discovery(client)
+    client.publish(AVAIL_TOPIC, "offline", retain=True)
+
+    last_value: int | None = None
+    last_ok = 0.0
+    pending: int | None = None  # salto grande in attesa di conferma
+    online = False
+
+    def set_online(flag: bool):
+        nonlocal online
+        if flag != online:
+            client.publish(AVAIL_TOPIC, "online" if flag else "offline", retain=True)
+            online = flag
+            log.info("sensore %s", "disponibile" if flag else "NON disponibile")
+
+    while True:
+        start = time.monotonic()
+        texts, img, reading, quads, anchor_dbg = [], None, None, digits, None
+        for i in range(samples):
+            try:
+                img = fetch(opt["snapshot_url"])
+                quads = digits
+                if aligner is not None:
+                    dx, dy, score = aligner.shift(img)
+                    quads = shift_quads(digits, dx, dy)
+                    anchor_dbg = (aligner.box, dx, dy, score)
+                reading = read_display(img, quads, channel, threshold)
+                texts.append(reading.text)
+            except Exception as e:  # rete, telecamera offline, JPEG corrotto...
+                log.warning("snapshot fallito: %s", e)
+                texts.append(None)
+            if i < samples - 1:
+                time.sleep(0.7)
+
+        if debug and img is not None and reading is not None:
+            try:
+                draw_debug(img, quads, reading, anchor_dbg).save(f"{DEBUG_DIR}/debug.jpg", quality=85)
+            except Exception as e:
+                log.warning("debug image: %s", e)
+
+        # Il display è multiplexato: una foto può cogliere una cifra spenta.
+        # Accetto solo una lettura che compare nella maggioranza dei campioni.
+        best, count = Counter(texts).most_common(1)[0]
+        value = None
+        if best is not None and count > samples // 2:
+            try:
+                value = int(best)
+            except ValueError:
+                value = None
+        log.info("campioni=%s -> %s", texts, value)
+
+        if value is not None and vmin <= value <= vmax:
+            if last_value is not None and abs(value - last_value) > max_jump and pending != value:
+                log.info("salto %s -> %s: attendo conferma al prossimo giro", last_value, value)
+                pending = value
+            else:
+                pending = None
+                last_value = value
+                last_ok = time.monotonic()
+                client.publish(STATE_TOPIC, json.dumps({"temperatura": value, "grezza": best}),
+                               retain=True)
+                set_online(True)
+        elif value is not None:
+            log.warning("valore fuori range: %s", value)
+
+        if time.monotonic() - last_ok > stale_after:
+            set_online(False)
+
+        time.sleep(max(1.0, interval - (time.monotonic() - start)))
+
+
+if __name__ == "__main__":
+    main()
