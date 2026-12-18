@@ -1,5 +1,17 @@
 # Termocamino → Home Assistant
 
+> [!WARNING]
+> **Personal project, not meant for reuse as is.** This add-on is tailored to one specific setup:
+> a 2-digit green 7-segment LED display on a Vulcano "Serie 3" fireplace boiler, a Freenove
+> ESP32-WROVER CAM, and the digit and anchor coordinates calibrated on that camera's image.
+> It will not work on other displays or camera placements without changing the code and the
+> calibration. It comes with no support, and updates may break it at any time.
+> Feel free to read it for ideas, but don't install it expecting it to work for you.
+
+A Home Assistant add-on repository that reads the temperature shown on a fireplace boiler's
+7-segment display from an ESP32 camera snapshot and publishes it as an MQTT sensor.
+The rest of this README is in Italian.
+
 ```
 ESP32-CAM (ESPHome) --snapshot HTTP--> add-on "Termocamino OCR" --MQTT--> sensor.termocamino_temperatura
 ```
