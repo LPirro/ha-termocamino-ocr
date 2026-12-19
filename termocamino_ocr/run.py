@@ -130,7 +130,39 @@ def make_client(cfg: dict) -> mqtt.Client:
     if cfg.get("username"):
         client.username_pw_set(cfg["username"], cfg.get("password"))
     client.will_set(AVAIL_TOPIC, "offline", retain=True)
-    client.connect(cfg["host"], int(cfg.get("port", 1883)), keepalive=60)
+    client.state = {"online": False}  # ultimo stato di disponibilità pubblicato
+
+    def on_connect(c, userdata, flags, rc, *rest):
+        code = getattr(rc, "value", rc)
+        if code != 0:
+            log.error("MQTT: connessione rifiutata dal broker (%s). Controlla "
+                      "mqtt_username e mqtt_password.", rc)
+            return
+        log.info("MQTT: connesso a %s:%s", cfg["host"], cfg.get("port", 1883))
+        # A ogni (ri)connessione ripubblico discovery e disponibilità.
+        publish_discovery(c)
+        c.publish(AVAIL_TOPIC, "online" if c.state["online"] else "offline", retain=True)
+        c.subscribe("homeassistant/status")
+
+    def on_message(c, userdata, msg):
+        # Home Assistant riavviato: gli rimando la discovery.
+        if msg.topic == "homeassistant/status" and msg.payload == b"online":
+            log.info("Home Assistant riavviato: ripubblico la discovery")
+            publish_discovery(c)
+            c.publish(AVAIL_TOPIC, "online" if c.state["online"] else "offline", retain=True)
+
+    def on_disconnect(c, userdata, *args):
+        log.warning("MQTT: disconnesso (%s), riprovo...", args[-2] if len(args) >= 2 else args)
+
+    client.on_connect = on_connect
+    client.on_message = on_message
+    client.on_disconnect = on_disconnect
+    client.reconnect_delay_set(min_delay=2, max_delay=60)
+    try:
+        client.connect(cfg["host"], int(cfg.get("port", 1883)), keepalive=60)
+    except OSError as e:
+        log.error("MQTT: broker %s:%s non raggiungibile: %s", cfg["host"], cfg.get("port", 1883), e)
+        sys.exit(1)
     client.loop_start()
     return client
 
@@ -196,8 +228,6 @@ def main():
         os.makedirs(DEBUG_DIR, exist_ok=True)
 
     client = make_client(mqtt_config(opt))
-    publish_discovery(client)
-    client.publish(AVAIL_TOPIC, "offline", retain=True)
 
     last_value: int | None = None
     last_ok = 0.0
@@ -207,6 +237,7 @@ def main():
     def set_online(flag: bool):
         nonlocal online
         if flag != online:
+            client.state["online"] = flag
             client.publish(AVAIL_TOPIC, "online" if flag else "offline", retain=True)
             online = flag
             log.info("sensore %s", "disponibile" if flag else "NON disponibile")
