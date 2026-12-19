@@ -1,5 +1,5 @@
 name: Termocamino OCR
-version: "1.1.0"
+version: "1.2.0"
 slug: termocamino_ocr
 url: https://github.com/LPirro/ha-termocamino-ocr
 description: Legge il display a 7 segmenti del termocamino dalla telecamera ESP32 e lo pubblica come sensore via MQTT
@@ -48,3 +48,7 @@ schema:
   max_jump: int(1,100)
   stale_after: int(30,86400)
   debug_image: bool
+  mqtt_host: str?
+  mqtt_port: port?
+  mqtt_username: str?
+  mqtt_password: password?

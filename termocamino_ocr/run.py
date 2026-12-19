@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections import Counter
 
@@ -91,6 +92,29 @@ def supervisor_mqtt() -> dict:
         return json.load(r)["data"]
 
 
+def mqtt_config(opt: dict) -> dict:
+    """Broker MQTT: dalle opzioni se mqtt_host è impostato, altrimenti
+    chiesto al Supervisor (Mosquitto add-on)."""
+    host = (opt.get("mqtt_host") or "").strip()
+    if host:
+        return {"host": host, "port": int(opt.get("mqtt_port") or 1883),
+                "username": opt.get("mqtt_username") or "",
+                "password": opt.get("mqtt_password") or ""}
+    try:
+        return supervisor_mqtt()
+    except urllib.error.HTTPError as e:
+        if e.code == 403:
+            log.error("Il Supervisor nega l'accesso al servizio MQTT (403). "
+                      "Di solito l'add-on installato è una versione vecchia senza "
+                      "il permesso 'mqtt': aggiornalo (o ricostruiscilo). In alternativa "
+                      "imposta mqtt_host, mqtt_username e mqtt_password nelle opzioni.")
+        else:
+            log.error("Servizio MQTT del Supervisor non disponibile (HTTP %d): "
+                      "è installato e avviato l'add-on Mosquitto broker? "
+                      "Oppure imposta mqtt_host nelle opzioni.", e.code)
+        sys.exit(1)
+
+
 def fetch(url: str) -> Image.Image:
     with urllib.request.urlopen(url, timeout=15) as r:
         img = Image.open(io.BytesIO(r.read()))
@@ -171,7 +195,7 @@ def main():
     if debug:
         os.makedirs(DEBUG_DIR, exist_ok=True)
 
-    client = make_client(supervisor_mqtt())
+    client = make_client(mqtt_config(opt))
     publish_discovery(client)
     client.publish(AVAIL_TOPIC, "offline", retain=True)
 
