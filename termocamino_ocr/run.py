@@ -17,6 +17,7 @@ from PIL import Image
 
 import numpy as np
 
+from calibrate import calibrate
 from sevenseg import anchor_patch, draw_debug, find_shift, read_display, read_refined, shift_quads
 
 OPTIONS_FILE = "/data/options.json"
@@ -26,6 +27,8 @@ AVAIL_TOPIC = f"{BASE}/availability"
 STATE_TOPIC = f"{BASE}/state"
 ANCHOR_REF = "/data/anchor_ref.npy"
 ANCHOR_KEY = "/data/anchor_key.json"
+CALIB_FILE = "/data/calibration.json"
+CALIB_CMD_TOPIC = f"{BASE}/ricalibra"
 
 log = logging.getLogger("termocamino")
 
@@ -138,7 +141,8 @@ def make_client(cfg: dict) -> mqtt.Client:
     if cfg.get("username"):
         client.username_pw_set(cfg["username"], cfg.get("password"))
     client.will_set(AVAIL_TOPIC, "offline", retain=True)
-    client.state = {"online": False}  # ultimo stato di disponibilità pubblicato
+    # ultimo stato di disponibilità pubblicato; richiesta di ricalibrazione dal pulsante
+    client.state = {"online": False, "calibrate": False}
 
     def on_connect(c, userdata, flags, rc, *rest):
         code = getattr(rc, "value", rc)
@@ -151,8 +155,13 @@ def make_client(cfg: dict) -> mqtt.Client:
         publish_discovery(c)
         c.publish(AVAIL_TOPIC, "online" if c.state["online"] else "offline", retain=True)
         c.subscribe("homeassistant/status")
+        c.subscribe(CALIB_CMD_TOPIC)
 
     def on_message(c, userdata, msg):
+        if msg.topic == CALIB_CMD_TOPIC:
+            log.info("ricalibrazione richiesta da Home Assistant")
+            c.state["calibrate"] = True
+            return
         # Home Assistant riavviato: gli rimando la discovery.
         if msg.topic == "homeassistant/status" and msg.payload == b"online":
             log.info("Home Assistant riavviato: ripubblico la discovery")
@@ -209,6 +218,69 @@ def publish_discovery(client: mqtt.Client):
             **extra,
         }
         client.publish(f"homeassistant/sensor/{BASE}/{key}/config", json.dumps(payload), retain=True)
+    button = {
+        "unique_id": f"{BASE}_ricalibra",
+        "default_entity_id": "button.termocamino_ricalibra",
+        "name": "Ricalibra",
+        "command_topic": CALIB_CMD_TOPIC,
+        "payload_press": "PRESS",
+        "entity_category": "config",
+        "icon": "mdi:crosshairs-gps",
+        "device": device,
+    }
+    client.publish(f"homeassistant/button/{BASE}/ricalibra/config", json.dumps(button), retain=True)
+
+
+def options_key(opt: dict) -> str:
+    return json.dumps({"digits": opt.get("digits") or [], "anchor": opt.get("anchor") or ""})
+
+
+def load_layout(opt: dict):
+    """Cifre e anchor da usare: la calibrazione automatica salvata, se è stata
+    fatta con queste stesse opzioni, altrimenti le opzioni. (None, None) se
+    non c'è niente: serve una calibrazione."""
+    try:
+        with open(CALIB_FILE) as f:
+            cal = json.load(f)
+        if cal.get("options_key") == options_key(opt):
+            log.info("uso la calibrazione automatica salvata")
+            return [parse_quad(q) for q in cal["digits"]], parse_box(cal["anchor"])
+    except (FileNotFoundError, ValueError, KeyError):
+        pass
+    digits = [parse_quad(q) for q in (opt.get("digits") or [])]
+    anchor = parse_box(opt["anchor"]) if (opt.get("anchor") or "").strip() else None
+    return (digits or None), anchor
+
+
+def run_calibration(opt: dict, samples: int = 3):
+    """Scatta qualche foto e cerca cifre e anchor. Restituisce (digits, anchor) o None."""
+    imgs = []
+    for i in range(samples):
+        try:
+            imgs.append(fetch(opt["snapshot_url"]))
+        except Exception as e:
+            log.warning("calibrazione: snapshot fallito: %s", e)
+        if i < samples - 1:
+            time.sleep(0.7)
+    if not imgs:
+        return None
+    cal = calibrate(imgs, opt.get("channel", "green"))
+    if cal is None:
+        log.warning("calibrazione automatica: cifre non trovate. Il display è acceso "
+                    "e inquadrato per intero, con le due cifre visibili?")
+        return None
+    log.info("calibrazione automatica riuscita: letto %s, cifre alte %.0f px, stacco %.0f",
+             cal.text, cal.height, cal.margin)
+    log.info("  digits: %s", cal.digits_option())
+    log.info("  anchor: %s", cal.anchor_option())
+    if cal.height < 30:
+        log.warning("  le cifre sono piccole (%.0f px): avvicinando la camera la lettura "
+                    "diventa più sicura", cal.height)
+    with open(CALIB_FILE, "w") as f:
+        json.dump({"options_key": options_key(opt), "digits": cal.digits_option(),
+                   "anchor": cal.anchor_option(), "text": cal.text,
+                   "time": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
+    return [parse_quad(q) for q in cal.digits_option()], parse_box(cal.anchor_option())
 
 
 def main():
@@ -217,7 +289,7 @@ def main():
     with open(OPTIONS_FILE) as f:
         opt = json.load(f)
 
-    digits = [parse_quad(s) for s in opt["digits"]]
+    digits, anchor = load_layout(opt)
     threshold = opt.get("threshold") or None
     channel = opt.get("channel", "green")
     refine = int(opt.get("refine", 2))
@@ -227,11 +299,19 @@ def main():
     max_jump = int(opt.get("max_jump", 10))
     stale_after = int(opt.get("stale_after", 300))
     debug = bool(opt.get("debug_image", True))
-    aligner = None
-    if (opt.get("anchor") or "").strip():
-        aligner = Aligner(parse_box(opt["anchor"]), digits,
-                          int(opt.get("anchor_search", 16)),
-                          float(opt.get("anchor_min_score", 0.6)))
+    auto_cal = bool(opt.get("auto_calibrate", True))
+    lost_limit = max(2, int(opt.get("auto_calibrate_after", 10)))
+    lost = 0  # cicli consecutivi con foto ok ma nessuna lettura valida
+
+    def make_aligner(digits, anchor):
+        if anchor is None:
+            return None
+        return Aligner(anchor, digits, int(opt.get("anchor_search", 16)),
+                       float(opt.get("anchor_min_score", 0.6)))
+
+    aligner = make_aligner(digits, anchor) if digits else None
+    if digits is None:
+        log.info("nessuna cifra configurata: provo la calibrazione automatica")
 
     if debug:
         os.makedirs(DEBUG_DIR, exist_ok=True)
@@ -253,10 +333,33 @@ def main():
 
     while True:
         start = time.monotonic()
+        reason = None
+        if client.state["calibrate"]:
+            client.state["calibrate"] = False
+            reason = "pulsante Ricalibra"
+        elif digits is None:
+            reason = "nessuna cifra configurata"
+        elif auto_cal and lost >= lost_limit:
+            reason = f"nessuna lettura valida da {lost} cicli"
+        if reason:
+            log.info("calibrazione automatica (%s)...", reason)
+            lost = 0
+            res = run_calibration(opt)
+            if res is not None:
+                digits, anchor = res
+                aligner = make_aligner(digits, anchor)
+        if digits is None:
+            if time.monotonic() - last_ok > stale_after:
+                set_online(False)
+            time.sleep(max(1.0, interval - (time.monotonic() - start)))
+            continue
+
         texts, img, reading, quads, anchor_dbg = [], None, None, digits, None
+        fetched = 0
         for i in range(samples):
             try:
                 img = fetch(opt["snapshot_url"])
+                fetched += 1
                 quads = digits
                 if aligner is not None:
                     dx, dy, score = aligner.shift(img)
@@ -289,6 +392,10 @@ def main():
             except ValueError:
                 value = None
         log.info("campioni=%s -> %s", texts, value)
+        if value is None and fetched == samples:
+            lost += 1  # la camera risponde ma non leggo niente
+        elif value is not None:
+            lost = 0
 
         if value is not None and vmin <= value <= vmax:
             if last_value is not None and abs(value - last_value) > max_jump and pending != value:
