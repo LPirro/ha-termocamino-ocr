@@ -95,6 +95,23 @@ def _segment_levels(cell: np.ndarray) -> dict[str, float]:
     return levels
 
 
+def _auto_threshold(values: list) -> float:
+    """Soglia nel "buco" più ampio tra i livelli ordinati.
+
+    I segmenti spenti stanno tutti vicini e in basso, quelli accesi possono
+    essere molto diversi tra loro (uno saturo a 250, uno debole a 120): la
+    metà tra minimo e massimo finirebbe in mezzo agli accesi. Se non c'è un
+    buco netto si torna alla metà.
+    """
+    v = sorted(values)
+    lo, hi = v[0], v[-1]
+    gaps = [(v[i + 1] - v[i], i) for i in range(len(v) - 1)]
+    gap, i = max(gaps)
+    if gap >= 0.25 * (hi - lo):
+        return (v[i] + v[i + 1]) / 2
+    return (lo + hi) / 2
+
+
 def read_display(
     img: Image.Image,
     digits: list,
@@ -112,7 +129,7 @@ def read_display(
         if hi - lo < min_contrast:
             # nessun contrasto: display spento, coperto o immagine al buio
             return Reading(None, levels, (lo + hi) / 2, [])
-        thr = (lo + hi) / 2
+        thr = _auto_threshold(allv)
     else:
         thr = threshold
 
@@ -142,7 +159,10 @@ def read_display(
 def anchor_patch(img: Image.Image, box) -> np.ndarray:
     x0, y0, x1, y1 = (int(round(v)) for v in box)
     g = np.asarray(img.convert("L"), dtype=np.float32)
-    return g[y0:y1, x0:x1].copy()
+    patch = g[y0:y1, x0:x1].copy()
+    if patch.shape[0] < 4 or patch.shape[1] < 4:
+        raise ValueError(f"anchor {box} fuori dall'immagine {g.shape[1]}x{g.shape[0]}")
+    return patch
 
 
 def find_shift(img: Image.Image, ref: np.ndarray, box, search: int = 16):

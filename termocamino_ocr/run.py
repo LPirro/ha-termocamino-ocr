@@ -57,6 +57,7 @@ class Aligner:
         self.key = json.dumps({"anchor": box, "digits": digits})
         self.ref = None
         self.last = (0, 0)
+        self.disabled = False
         try:
             with open(ANCHOR_KEY) as f:
                 if f.read() == self.key:
@@ -66,8 +67,15 @@ class Aligner:
             pass
 
     def shift(self, img) -> tuple[int, int, float]:
+        if self.disabled:
+            return 0, 0, 1.0
         if self.ref is None:
-            self.ref = anchor_patch(img, self.box)
+            try:
+                self.ref = anchor_patch(img, self.box)
+            except ValueError as e:
+                log.error("%s: correggi 'anchor' o lascialo vuoto. Proseguo senza.", e)
+                self.disabled = True
+                return 0, 0, 1.0
             np.save(ANCHOR_REF, self.ref)
             with open(ANCHOR_KEY, "w") as f:
                 f.write(self.key)
