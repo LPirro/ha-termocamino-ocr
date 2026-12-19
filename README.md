@@ -3,7 +3,7 @@
 > [!WARNING]
 > **Personal project, not meant for reuse as is.** This add-on is tailored to one specific setup:
 > a 2-digit green 7-segment LED display on a Vulcano "Serie 3" fireplace boiler, a Freenove
-> ESP32-WROVER CAM, and the digit and anchor coordinates calibrated on that camera's image.
+> ESP32-S3-WROOM CAM, and the digit and anchor coordinates calibrated on that camera's image.
 > It will not work on other displays or camera placements without changing the code and the
 > calibration. It comes with no support, and updates may break it at any time.
 > Feel free to read it for ideas, but don't install it expecting it to work for you.

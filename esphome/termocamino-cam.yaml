@@ -1,16 +1,21 @@
-# ESPHome – Freenove ESP32-WROVER CAM puntata sul display del termocamino.
-# Pinout = "CAMERA_MODEL_WROVER_KIT" (quello usato negli sketch Freenove).
+# ESPHome – Freenove ESP32-S3-WROOM CAM (FNK0085) puntata sul display del termocamino.
+# Modulo ESP32-S3-WROOM-1 N8R8: 8 MB flash, 8 MB PSRAM octal.
+# Pinout camera = "CAMERA_MODEL_ESP32S3_EYE" (quello usato negli sketch Freenove).
 
 esphome:
   name: termocamino-cam
   friendly_name: Termocamino Cam
 
 esp32:
-  board: esp-wrover-kit
+  board: esp32-s3-devkitc-1
+  variant: esp32s3
+  flash_size: 8MB
   framework:
     type: esp-idf
 
 psram:
+  mode: octal
+  speed: 80MHz
 
 logger:
 
@@ -33,15 +38,16 @@ captive_portal:
 esp32_camera:
   name: Display
   external_clock:
-    pin: GPIO21
+    pin: GPIO15
     frequency: 20MHz
   i2c_pins:
-    sda: GPIO26
-    scl: GPIO27
-  data_pins: [GPIO4, GPIO5, GPIO18, GPIO19, GPIO36, GPIO39, GPIO34, GPIO35]
-  vsync_pin: GPIO25
-  href_pin: GPIO23
-  pixel_clock_pin: GPIO22
+    sda: GPIO4
+    scl: GPIO5
+  # D0..D7 = Y2..Y9
+  data_pins: [GPIO11, GPIO9, GPIO8, GPIO10, GPIO12, GPIO18, GPIO17, GPIO16]
+  vsync_pin: GPIO6
+  href_pin: GPIO7
+  pixel_clock_pin: GPIO13
 
   resolution: 800x600
   jpeg_quality: 10
