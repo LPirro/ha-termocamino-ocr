@@ -186,16 +186,21 @@ def _evaluate(imgs, quads, channel):
     # le due cifre non devono sovrapporsi
     if max(quads[0][1][0], quads[0][2][0]) > min(quads[1][0][0], quads[1][3][0]) + 1:
         return None
-    texts, margins = [], []
+    # Il display è multiplexato: in qualche foto una cifra può risultare
+    # spenta. Basta che la maggioranza delle foto dia lo stesso numero.
+    found = {}
     for im in imgs:
         r = read_display(im, quads, channel)
         if r.text is None or len(r.text) != 2:
-            return None
-        texts.append(r.text)
-        margins.append(_strict_margin(_channel(im, channel), quads, r.lit))
-    if len(set(texts)) != 1:
+            continue
+        m = _strict_margin(_channel(im, channel), quads, r.lit)
+        found.setdefault(r.text, []).append(m)
+    if not found:
         return None
-    return texts[0], min(margins)
+    text, margins = max(found.items(), key=lambda kv: len(kv[1]))
+    if len(margins) < len(imgs) // 2 + 1:
+        return None
+    return text, min(margins)
 
 
 def _anchor_box(box, h, W, H):
@@ -211,7 +216,10 @@ def calibrate(imgs: list[Image.Image], channel: str = "green",
               min_margin: float = 15.0) -> Calibration | None:
     """Cerca le cifre usando una o più foto della stessa inquadratura."""
     base = imgs[0].convert("RGB")
-    mask = _lit_mask(base)
+    # unione dei segmenti accesi in tutte le foto (contro il multiplexing)
+    mask = np.zeros((base.size[1], base.size[0]), dtype=bool)
+    for im in imgs:
+        mask |= _lit_mask(im)
     W, H = base.size
     best = None
     for box in _pair_candidates(mask):
