@@ -93,3 +93,17 @@ button:
   - platform: restart
     name: Riavvia
 
+# LED RGB della scheda (WS2812 su GPIO48). Senza configurarlo resta acceso
+# bianco dopo l'avvio e può riflettersi sul vetro del display: lo spengo a
+# ogni avvio. Da HA si può comunque accendere (entità "LED scheda").
+light:
+  - platform: esp32_rmt_led_strip
+    id: led_scheda
+    name: LED scheda
+    pin: GPIO48
+    num_leds: 1
+    chipset: ws2812
+    rgb_order: GRB
+    restore_mode: ALWAYS_OFF
+    entity_category: config
+
