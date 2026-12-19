@@ -182,9 +182,29 @@ def _strict_margin(gray, quads, lit) -> float:
     return lo_on - hi_off
 
 
+def _is_green(img: Image.Image, quads) -> bool:
+    """I segmenti accesi del display sono verdi: il verde supera il rosso.
+    Fili di metallo, lampadine e riflessi caldi hanno invece il rosso >= verde."""
+    a = np.asarray(img.convert("RGB"), dtype=np.float32)
+    m = _lit_mask(img)
+    px = []
+    for q in quads:
+        xs, ys = [p[0] for p in q], [p[1] for p in q]
+        x0, x1 = max(int(min(xs)), 0), int(max(xs)) + 1
+        y0, y1 = max(int(min(ys)), 0), int(max(ys)) + 1
+        sel = m[y0:y1, x0:x1]
+        if not sel.any():
+            return False
+        px.append(a[y0:y1, x0:x1][sel])
+    rgb = np.concatenate(px).mean(axis=0)
+    return rgb[1] - rgb[0] >= 8
+
+
 def _evaluate(imgs, quads, channel):
     # le due cifre non devono sovrapporsi
     if max(quads[0][1][0], quads[0][2][0]) > min(quads[1][0][0], quads[1][3][0]) + 1:
+        return None
+    if not _is_green(imgs[0], quads):
         return None
     # Il display è multiplexato: in qualche foto una cifra può risultare
     # spenta. Basta che la maggioranza delle foto dia lo stesso numero.
