@@ -72,10 +72,11 @@ esp32_camera:
   agc_value: 10
   wb_mode: auto
 
-  # Con questo sensore l'immagine di default esce specchiata in orizzontale
-  # (le cifre si leggono al contrario): la raddrizziamo.
-  # Se dovesse uscire capovolta: vertical_flip: false
-  horizontal_mirror: false
+  # Orientamento: lasciato ai default di ESPHome (Horizontal Mirror ON,
+  # Vertical Flip ON), che con questa camera danno l'immagine dritta.
+  # Se un giorno uscisse specchiata o capovolta:
+  # horizontal_mirror: false
+  # vertical_flip: false
 
 # Snapshot JPEG su http://<ip>:8080/ : lo usa l'add-on di lettura.
 esp32_camera_web_server:
