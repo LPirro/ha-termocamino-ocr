@@ -49,7 +49,8 @@ esp32_camera:
   href_pin: GPIO7
   pixel_clock_pin: GPIO13
 
-  # Il sensore montato su questa scheda non produce JPEG da solo
+  # Sensore montato: GalaxyCore GC0308 (0,3 MP, max 640x480).
+  # Il GC0308 non produce JPEG da solo
   # ("JPEG format is not supported on this sensor"): prende l'immagine grezza
   # RGB565 e ESPHome la converte in JPEG usando la PSRAM.
   # 640x480 è supportata da tutti i sensori di questi kit; basta se le cifre
@@ -60,12 +61,15 @@ esp32_camera:
   max_framerate: 2 fps
   idle_framerate: 0.1 fps
 
-  # Esposizione automatica per la prima messa a punto: con aec_value 150 in
-  # manuale questo sensore dava un'immagine tutta nera. Una volta montata
+  # Esposizione automatica per la prima messa a punto. Una volta montata
   # davanti al display la si fissa in manuale (aec_mode: manual + aec_value,
   # range 0-1200) così i segmenti accesi non "sbavano" su quelli spenti.
   aec_mode: auto
   agc_mode: auto
+  # IMPORTANTE per il GC0308: ESPHome scrive sempre agc_value nel registro del
+  # guadagno globale, anche con agc_mode auto. Col default 0 il guadagno è zero
+  # e l'immagine esce tutta nera e uniforme. 10 corrisponde al default del sensore.
+  agc_value: 10
   wb_mode: auto
 
   # Se l'immagine esce capovolta/specchiata:
@@ -87,3 +91,4 @@ sensor:
 button:
   - platform: restart
     name: Riavvia
+
