@@ -17,7 +17,7 @@ from PIL import Image
 
 import numpy as np
 
-from sevenseg import anchor_patch, draw_debug, find_shift, read_display, shift_quads
+from sevenseg import anchor_patch, draw_debug, find_shift, read_display, read_refined, shift_quads
 
 OPTIONS_FILE = "/data/options.json"
 DEBUG_DIR = "/homeassistant/www/termocamino"
@@ -220,6 +220,7 @@ def main():
     digits = [parse_quad(s) for s in opt["digits"]]
     threshold = opt.get("threshold") or None
     channel = opt.get("channel", "green")
+    refine = int(opt.get("refine", 2))
     interval = int(opt.get("interval", 30))
     samples = max(1, int(opt.get("samples", 3)))
     vmin, vmax = int(opt.get("min_value", 0)), int(opt.get("max_value", 99))
@@ -261,7 +262,10 @@ def main():
                     dx, dy, score = aligner.shift(img)
                     quads = shift_quads(digits, dx, dy)
                     anchor_dbg = (aligner.box, dx, dy, score)
-                reading = read_display(img, quads, channel, threshold)
+                if refine > 0:
+                    reading, quads, _, _ = read_refined(img, quads, channel, threshold, refine)
+                else:
+                    reading = read_display(img, quads, channel, threshold)
                 texts.append(reading.text)
             except Exception as e:  # rete, telecamera offline, JPEG corrotto...
                 log.warning("snapshot fallito: %s", e)

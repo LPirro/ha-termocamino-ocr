@@ -147,6 +147,39 @@ def read_display(
     return Reading(text if text else None, levels, thr, lit)
 
 
+def margin(reading: Reading) -> float:
+    """Distanza tra il segmento acceso più debole e quello spento più forte."""
+    on = [l[k] for l, lit in zip(reading.levels, reading.lit) for k in lit]
+    off = [l[k] for l, lit in zip(reading.levels, reading.lit) for k in l if k not in lit]
+    if not on or not off:
+        return -1.0
+    return min(on) - max(off)
+
+
+def read_refined(img: Image.Image, digits: list, channel: str = "green",
+                 threshold: float | None = None, radius: int = 2):
+    """Prova le cifre spostate di ±radius px e tiene la lettura valida più netta.
+
+    Con cifre piccole basta 1 px di errore per perdere un segmento: questo
+    recupera il piccolo errore che resta dopo l'anchor. Restituisce
+    (reading, quads usati, dx, dy).
+    """
+    best = None
+    fallback = None
+    for dy in range(-radius, radius + 1):
+        for dx in range(-radius, radius + 1):
+            q = shift_quads(digits, dx, dy)
+            r = read_display(img, q, channel, threshold)
+            if dx == 0 and dy == 0:
+                fallback = (r, q, 0, 0)
+            if r.text is None:
+                continue
+            m = margin(r)
+            if best is None or m > best[0]:
+                best = (m, (r, q, dx, dy))
+    return best[1] if best else fallback
+
+
 # --- Allineamento con un riferimento fisso ("anchor") -----------------------
 #
 # Si ritaglia, una volta, un pezzo d'immagine fisso vicino al display (es. la
