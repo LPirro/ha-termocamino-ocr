@@ -60,13 +60,12 @@ esp32_camera:
   max_framerate: 2 fps
   idle_framerate: 0.1 fps
 
-  # I LED sono molto luminosi in una stanza buia: esposizione manuale e bassa,
-  # così i segmenti accesi non "sbavano" su quelli spenti.
-  # Se l'immagine è troppo scura alza aec_value (range 0-1200).
-  aec_mode: manual
-  aec_value: 150
-  agc_mode: manual
-  agc_value: 0
+  # Esposizione automatica per la prima messa a punto: con aec_value 150 in
+  # manuale questo sensore dava un'immagine tutta nera. Una volta montata
+  # davanti al display la si fissa in manuale (aec_mode: manual + aec_value,
+  # range 0-1200) così i segmenti accesi non "sbavano" su quelli spenti.
+  aec_mode: auto
+  agc_mode: auto
   wb_mode: auto
 
   # Se l'immagine esce capovolta/specchiata:
